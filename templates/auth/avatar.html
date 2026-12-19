@@ -1,0 +1,10 @@
+{% if request.user.is_authenticated and request.user.email %}
+<img
+    src="/static/avatar/{{ request.user.email }}/avatar.svg"
+    alt="avatar"
+    height="32"
+    onerror="this.onerror=null;this.src='{{ url_for('static', path='images/logo.svg') }}';"
+/>
+{% else %}
+<img src="{{ url_for('static', path='images/logo.svg') }}" alt="avatar" height="32" />
+{% endif %}

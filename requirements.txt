@@ -1,0 +1,15 @@
+# Runtime: Python >= 3.11
+starlette[full]>=1.10
+uvicorn[standard]
+gunicorn
+asyncpg
+SQLAlchemy[asyncio]>=2.1
+pydantic>=2.10
+python-decouple
+PyJWT>=2.10
+pwdlib[argon2]
+Pillow
+beautifulsoup4>=4.13
+anyio
+jinja2
+python-multipart>=0.0.20
