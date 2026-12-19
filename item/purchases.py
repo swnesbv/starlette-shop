@@ -1,13 +1,15 @@
-import json
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 
 from starlette.templating import Jinja2Templates
-from starlette.responses import JSONResponse, RedirectResponse, PlainTextResponse
+from starlette.responses import RedirectResponse, PlainTextResponse
+from starlette.exceptions import HTTPException
 
 from db_config.storage_config import async_session
 from account.models import User
 from account.opt_slc import visited
+from auth_privileged.opt_slc import get_privileged_user
 from options_select.opt_slc import for_id, purchases_comment, id_and_owner
 
 from .models import Products, Purchases
@@ -16,6 +18,23 @@ from .img import img
 templates = Jinja2Templates(directory="templates")
 
 
+def _quantities(form) -> dict:
+    out = {}
+    for key in ("container", "boxes", "carton", "units"):
+        raw = (form.get(f"a_{key}") or "0").strip()
+        try:
+            value = int(raw)
+        except ValueError:
+            raise HTTPException(400, "Некорректное количество")
+        if value < 0:
+            raise HTTPException(400, "Количество не может быть отрицательным")
+        out[key] = value
+    if not any(out.values()):
+        raise HTTPException(400, "Укажите хотя бы одну позицию заказа")
+    return out
+
+
+@visited()
 async def purchases_create(request):
     id = request.path_params["id"]
     template = "purchases/create.html"
@@ -30,51 +49,29 @@ async def purchases_create(request):
                 {"i": i, "amount_list": i.amount or {}, "price_list": i.price or {}},
             )
         form = await request.form()
-        amount = {
-            "container": form.get("a_container"),
-            "boxes": form.get("a_boxes"),
-            "carton": form.get("a_carton"),
-            "units": form.get("a_units"),
-        }
-        price = {
-            "container": form.get("p_container"),
-            "boxes": form.get("p_boxes"),
-            "carton": form.get("p_carton"),
-            "units": form.get("p_units"),
-        }
-        payload = {
-            "id": i.id,
-            "title": i.title,
-            "categories": i.categories,
-            "cts": i.cts,
-            "amount": amount,
-            "price": price,
-        }
-        token = json.dumps(payload, separators=(",", ":"))
-        response = RedirectResponse(f"/item/purchases/order/{id}", status_code=302)
-        response.set_cookie("purchases", token, path="/", httponly=True, samesite="lax")
-        return response
-
-
-async def get_token_purchases(request):
-    token = request.cookies.get("purchases")
-    if not token:
-        return None
-    try:
-        return json.loads(token)
-    except (ValueError, TypeError):
-        return None
-
-
-async def get_purchases(request):
-    return await get_token_purchases(request)
+        amount = _quantities(form)
+        # реальное сохранение покупки; цена берётся из БД, не от клиента
+        new = Purchases(
+            title=i.title,
+            description=i.description,
+            file=i.file,
+            categories=i.categories,
+            cts=i.cts,
+            amount=amount,
+            price=i.price or {},
+            owner=request.user.user_id,
+            purchases_belongs=i.products_belongs,
+            order_belongs=i.id,
+            created_at=datetime.now(timezone.utc),
+        )
+        session.add(new)
+        await session.commit()
+        return RedirectResponse(f"/item/purchases/details/{new.id}", status_code=302)
 
 
 async def purchases_order(request):
+    # заказ теперь создаётся в purchases_create; маршрут оставлен для совместимости
     id = request.path_params["id"]
-    payload = await get_purchases(request)
-    if payload:
-        return JSONResponse(payload)
     return RedirectResponse(f"/item/purchases/{id}", status_code=302)
 
 
@@ -114,11 +111,13 @@ async def purchases_details(request):
         if not i:
             return RedirectResponse("/item/purchases/list", status_code=302)
         cmt_list = await purchases_comment(session, id)
+        prv = await get_privileged_user(request, session)  # E8
         return templates.TemplateResponse(
             request,
             "purchases/details.html",
             {
                 "i": i,
+                "prv": prv,
                 "amount_list": i.amount or {},
                 "price_list": i.price or {},
                 "cmt_list": cmt_list,

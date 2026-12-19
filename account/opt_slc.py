@@ -23,6 +23,9 @@ async def get_token_visited(request):
         payload = jwt.decode(token, key, algorithms=[algorithm])
     except jwt.InvalidTokenError as err:
         return None, err
+    # единая проверка scope с JwtBackend
+    if payload.get("scope") != "visited":
+        return None, None
     return payload.get("email"), None
 
 

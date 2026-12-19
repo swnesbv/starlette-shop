@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import io
 import os
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 import anyio
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from starlette.exceptions import HTTPException
 
@@ -16,19 +17,23 @@ ALLOWED_EXT = (".png", ".jpg", ".jpeg")
 
 
 def timestamp_name() -> str:
-    return datetime.now(timezone.utc).strftime("%d-%m-%y-%H-%M-%S")
+    # микросекунды — нет коллизий в пределах одной секунды
+    return datetime.now(timezone.utc).strftime("%d-%m-%y-%H-%M-%S-%f")
 
 
-def _write_and_resize(data: bytes, file_path: str, ext: str, basewidth: int) -> None:
-    with open(file_path, "wb") as fle:
-        fle.write(data)
-    with Image.open(file_path) as img:
+def _resize_bytes(data: bytes, ext: str, basewidth: int) -> bytes:
+    with Image.open(io.BytesIO(data)) as img:
         img.load()
         if ext in (".jpg", ".jpeg") and img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
-        wpercent = basewidth / float(img.size[0])
-        hsize = int(float(img.size[1]) * wpercent)
-        img.resize((basewidth, hsize), Image.Resampling.LANCZOS).save(file_path)
+        w, h = img.size
+        if not w:
+            raise ValueError("empty image")
+        hsize = int(h * basewidth / w)
+        out = img.resize((basewidth, hsize), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        out.save(buf, format="JPEG" if ext in (".jpg", ".jpeg") else "PNG")
+        return buf.getvalue()
 
 
 async def save_image(file, save_path: str, name: str, basewidth: int) -> str:
@@ -41,8 +46,12 @@ async def save_image(file, save_path: str, name: str, basewidth: int) -> str:
     data = await file.read()
     if len(data) > settings.MAX_UPLOAD_SIZE:
         raise HTTPException(status_code=400, detail="File too large..!")
+    try:
+        resized = await anyio.to_thread.run_sync(_resize_bytes, data, ext, basewidth)
+    except (UnidentifiedImageError, OSError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid image..!")
     os.makedirs(save_path, exist_ok=True)
-    await anyio.to_thread.run_sync(_write_and_resize, data, file_path, ext, basewidth)
+    await anyio.to_thread.run_sync(Path(file_path).write_bytes, resized)
     return file_path.replace(".", "", 1)
 
 
@@ -57,7 +66,7 @@ def delete_image_url(image_url: str | None) -> None:
     if not image_url or not image_url.startswith("/") or image_url.startswith("//"):
         return
     candidate = (BASE_DIR / image_url.lstrip("/")).resolve()
-    root = settings.upload_root.resolve()
+    root = settings.upload_root  # свойство добавлено в Settings
     if root not in candidate.parents:
         return
     candidate.unlink(missing_ok=True)

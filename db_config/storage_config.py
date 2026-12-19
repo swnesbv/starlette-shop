@@ -28,7 +28,8 @@ allcts = Annotated[
     mapped_column(MutableList.as_mutable(ARRAY(String(30))), nullable=True),
 ]
 alljson = Annotated[dict | list | None, mapped_column(JSON, nullable=True)]
-points = Annotated[datetime | None, mapped_column(DateTime, nullable=True)]
+# TIMESTAMPTZ — код везде пишет aware-datetime (UTC)
+points = Annotated[datetime | None, mapped_column(DateTime(timezone=True), nullable=True)]
 user_fk = Annotated[
     int, mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
 ]

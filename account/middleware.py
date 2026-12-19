@@ -38,7 +38,8 @@ class JwtBackend(AuthenticationBackend):
             payload = jwt.decode(token, key=str(self.key), algorithms=[self.algorithm])
         except jwt.InvalidTokenError:
             return None
-        if not payload.get("user_id"):
+        # принимаем только сессионные токены
+        if payload.get("scope") != "visited" or not payload.get("user_id"):
             return None
         return (
             AuthCredentials(["authenticated"]),

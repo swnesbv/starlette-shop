@@ -9,7 +9,6 @@ from starlette.responses import RedirectResponse
 from db_config.settings import settings
 from db_config.storage_config import async_session
 from account.models import User
-from config.security import get_random_string  # noqa: F401  (ре-экспорт)
 
 from .models import Privileged
 
@@ -24,6 +23,8 @@ async def get_token_privileged(request):
     try:
         payload = jwt.decode(token, key, algorithms=[algorithm])
     except jwt.InvalidTokenError:
+        return None
+    if payload.get("scope") != "privileged":
         return None
     return payload.get("prv_key")
 
@@ -49,13 +50,6 @@ async def get_privileged_user(request, session):
 
 
 async def token_privileged(request, session, model):
-    prv = await get_privileged_user(request, session)
-    if not prv:
-        return []
-    return (await session.scalars(select(model).where(model.owner == prv.id))).all()
-
-
-async def get_owner_prv(request, session, model):
     prv = await get_privileged_user(request, session)
     if not prv:
         return []

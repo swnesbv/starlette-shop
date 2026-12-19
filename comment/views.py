@@ -11,10 +11,13 @@ from account.opt_slc import auth
 from db_config.storage_config import async_session
 from auth_privileged.opt_slc import get_privileged_user
 from options_select.opt_slc import for_id
+from item.models import Item, Products, Purchases
 
 from .models import Comment
 
 templates = Jinja2Templates(directory="templates")
+
+_PARENT_MODEL = {"item": Item, "products": Products, "purchases": Purchases}
 
 
 async def _owner_id(request, session):
@@ -30,6 +33,9 @@ async def cmt_child_create(request, new, id, item):
         owner = await _owner_id(request, session)
         if owner is None:
             return RedirectResponse("/account/login", status_code=302)
+        # проверяем существование родителя до вставки (иначе IntegrityError)
+        if await for_id(session, _PARENT_MODEL[item], id) is None:
+            raise HTTPException(404, "Объект не найден")
         if request.method == "GET":
             return templates.TemplateResponse(request, template, {})
         form = await request.form()
@@ -81,6 +87,8 @@ async def in_comment(request, session, id):
 
 async def cmt_child_update(request, id, cmt_i_id, item):
     template = "comment/update.html"
+    if cmt_i_id is None:
+        return RedirectResponse("/", status_code=302)
     async with async_session() as session:
         i = await in_comment(request, session, id)
         if not i:

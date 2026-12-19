@@ -1,6 +1,5 @@
 from __future__ import annotations
 from datetime import datetime, timezone
-from pathlib import Path
 
 from sqlalchemy import select, update as sqlalchemy_update
 
@@ -12,8 +11,8 @@ from starlette.responses import RedirectResponse, PlainTextResponse
 from db_config.storage_config import async_session
 from account.models import User
 from options_select.file_img import delete_image_url
-from auth_privileged.opt_slc import get_privileged_user, id_and_owner_prv, owner_prv
 from options_select.opt_slc import for_id, left_right_first
+from auth_privileged.opt_slc import get_privileged_user, id_and_owner_prv, owner_prv
 
 from .models import Item
 
@@ -24,8 +23,6 @@ def _selected(form, field="categories") -> list[str]:
     switches = form.getlist("on_off")
     values = [(value or "").strip() for value in form.getlist(field)]
 
-    # Поле cts — это свободный текст, оно не связано с переключателями
-    # категорий и должно сохраняться целиком.
     if field != "categories" or not switches:
         selected = values
     else:
@@ -35,10 +32,7 @@ def _selected(form, field="categories") -> list[str]:
             for enabled, value in zip(switches, paired)
             if enabled == "1" and value
         ]
-        # В форме Item пользователь может добавлять свои категории текстом;
-        # у этих полей нет переключателя on_off, поэтому они идут после пар.
-        if field == "categories":
-            selected.extend(values[len(switches) :])
+        selected.extend(values[len(switches):])
 
     clean = list(dict.fromkeys(value for value in selected if value))
     if len(clean) > 50:
@@ -47,6 +41,19 @@ def _selected(form, field="categories") -> list[str]:
         raise HTTPException(400, "Категория не должна превышать 30 символов")
     return clean
 
+
+def _plain_values(form, field: str, max_count: int = 50) -> list[str]:
+    result = []
+    for value in form.getlist(field):
+        value = (value or "").strip()
+        if value:
+            if len(value) > 30:
+                raise HTTPException(400, f"Значение поля {field} длиннее 30 символов")
+            result.append(value)
+    unique = list(dict.fromkeys(result))
+    if len(unique) > max_count:
+        raise HTTPException(400, f"Для поля {field} допускается не более {max_count} значений")
+    return unique
 
 
 async def parent_create(request, model, obj, img):
@@ -83,83 +90,16 @@ async def parent_create(request, model, obj, img):
         return RedirectResponse(f"/item/{obj}/details/{new.id}", status_code=302)
 
 
-async def child_create(request, context, form, model, new, item, re_item):
-    template = f"{item}/create.html"
-    async with async_session() as session:
-        prv = await get_privileged_user(request, session)
-        if not prv:
-            return RedirectResponse("/privileged/login", status_code=302)
-        if request.method == "GET":
-            obj_list = await owner_prv(session, model, prv)
-            if obj_list:
-                context["obj_list"] = obj_list
-                return templates.TemplateResponse(request, template, context)
-            return RedirectResponse(f"/{re_item}/create", status_code=302)
-        form = await request.form()
-        new.title = (form.get("title") or "").strip()
-        new.description = form.get("description") or ""
-        new.owner = prv.id
-        new.created_at = datetime.now(timezone.utc)
-        session.add(new)
-        await session.commit()
-        return RedirectResponse(f"/item/{item}/details/{new.id}", status_code=302)
-
-
-async def child_update(request, context, model, id, form, item):
-    template = f"{item}/update.html"
-    async with async_session() as session:
-        i = await id_and_owner_prv(request, session, model, id)
-        if not i:
-            return PlainTextResponse(
-                "You are banned - this is not your account..!", status_code=403
-            )
-        if request.method == "GET":
-            context["i"] = i
-            return templates.TemplateResponse(request, template, context)
-        values = {
-            "title": (form.get("title") or i.title).strip(),
-            "description": form.get("description") or i.description,
-            "modified_at": datetime.now(timezone.utc),
-        }
-        await session.execute(
-            sqlalchemy_update(model)
-            .where(model.id == id)
-            .values(**values)
-            .execution_options(synchronize_session="fetch")
-        )
-        await session.commit()
-        return RedirectResponse(f"/item/{item}/details/{id}", status_code=302)
-
-
-def _plain_values(form, field: str, max_count: int = 50) -> list[str]:
-    result = []
-    for value in form.getlist(field):
-        value = (value or "").strip()
-        if value:
-            if len(value) > 30:
-                raise HTTPException(400, f"Значение поля {field} длиннее 30 символов")
-            result.append(value)
-    unique = list(dict.fromkeys(result))
-    if len(unique) > max_count:
-        raise HTTPException(400, f"Для поля {field} допускается не более {max_count} значений")
-    return unique
-
-async def child_img_create(
-    request,
-    parent_model,
-    new,
-    item,
-    re_item,
-    image_module,
-):
+async def child_img_create(request, parent_model, new, item, re_item, image_module):
     template = f"{item}/create.html"
     async with async_session() as session:
         privileged_user = await get_privileged_user(request, session)
         if not privileged_user:
             return RedirectResponse("/privileged/login", status_code=302)
 
-        parent_items = await owner_prv(session, parent_model, privileged_user)
         if request.method == "GET":
+            # запрос родителей только для GET
+            parent_items = await owner_prv(session, parent_model, privileged_user)
             if not parent_items:
                 return RedirectResponse(f"/{re_item}/create", status_code=302)
             return templates.TemplateResponse(
@@ -214,7 +154,7 @@ async def child_img_create(
             await session.commit()
         except Exception:
             await session.rollback()
-            delete_image_url(saved_file)
+            delete_image_url(saved_file)  # теперь работает
             raise
         return RedirectResponse(f"/item/{item}/details/{new.id}", status_code=302)
 
@@ -250,9 +190,7 @@ async def child_img_update(
         if not has_file:
             values["file"] = i.file
             if del_obj and i.file:
-                p = Path(f".{i.file}")
-                if p.exists():
-                    p.unlink()
+                delete_image_url(i.file)
                 values["file"] = None
         else:
             email = await for_id(session, User, i.owner)

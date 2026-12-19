@@ -1,7 +1,10 @@
+from pathlib import Path
+
 from pydantic import BaseModel
 from decouple import config
 
 from strtobool import strtobool
+from config.settings import BASE_DIR
 
 
 class Settings(BaseModel):
@@ -29,7 +32,6 @@ class Settings(BaseModel):
     SMTP_PORT: int = config("SMTP_PORT", default=587, cast=int)
 
     SECRET_KEY: str = config("SECRET", default="dev-secret-change-me")
-    ALGORITHM: str = "HS256"
     JWT_ALGORITHM: str = config("JWT_ALGORITHM", default="HS256")
     JWT_EXPIRY_MINUTES: int = config(
         "JWT_EXPIRY_MINUTES", default=60 * 24 * 7, cast=int
@@ -49,6 +51,16 @@ class Settings(BaseModel):
     DATE: str = "%Y-%m-%d"
     DATE_POINT: str = "%d.%m.%Y"
     DATE_L: str = "%Y-%m-%dT%H-%M"
+
+    @property
+    def upload_root(self) -> Path:
+        # корень загрузок для безопасного удаления файлов
+        return (BASE_DIR / self.UPLOAD_FOLDER).resolve()
+
+    @property
+    def cookie_secure(self) -> bool:
+        # флаг Secure для cookie при работе по HTTPS
+        return self.BASE_URL.startswith("https://")
 
 
 settings = Settings()

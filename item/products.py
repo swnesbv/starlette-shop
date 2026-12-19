@@ -1,3 +1,6 @@
+import json
+from urllib.parse import quote
+
 from sqlalchemy import select
 
 from starlette.templating import Jinja2Templates
@@ -34,13 +37,14 @@ def _amount_price(form):
 
 @privileged()
 async def products_create(request):
-    form = await request.form()
-    amount, price = _amount_price(form)
-    belongs = form.get("belongs")
-    new = Products(amount=amount, price=price)
-    return await child_img_create(
-        request, form, belongs, Item, new, "products", "item", im_products
-    )
+    if request.method == "POST":
+        form = await request.form()
+        amount, price = _amount_price(form)
+        new = Products(amount=amount, price=price)
+    else:
+        new = Products()
+    # сигнатура (6 аргументов)
+    return await child_img_create(request, Item, new, "products", "item", im_products)
 
 
 @privileged()
@@ -54,8 +58,8 @@ async def products_update(request):
             )
         belongs = i.products_belongs
         context = {"amount_list": i.amount or {}, "price_list": i.price or {}}
-    form = await request.form()
-    amount, price = _amount_price(form)
+    form = await request.form() if request.method == "POST" else None
+    amount, price = _amount_price(form) if form is not None else (None, None)
     return await child_img_update(
         request,
         form,
@@ -152,4 +156,6 @@ async def products_cts(request):
         on_off = form.getlist("on_off")
         cts = form.getlist("categories")
         params = [d for c, d in zip(on_off, cts) if c == "1"]
-        return RedirectResponse(f"/item/products/cts/{params}", status_code=302)
+        # корректное кодирование списка в URL
+        encoded = quote(json.dumps(params, ensure_ascii=False))
+        return RedirectResponse(f"/item/products/cts/{encoded}", status_code=302)

@@ -34,7 +34,8 @@ class PrivilegedBackend(AuthenticationBackend):
             payload = jwt.decode(token, key=str(self.key), algorithms=[self.algorithm])
         except jwt.InvalidTokenError:
             return None
-        if not payload.get("prv_key"):
+        # только привилегированные сессионные токены
+        if payload.get("scope") != "privileged" or not payload.get("prv_key"):
             return None
         return (
             AuthCredentials(["auth_prv"]),

@@ -65,7 +65,7 @@ async def on_app_startup() -> None:
                     created_at=now,
                 ),
                 Privileged(prv_key=get_random_string(), prv_in=1),
-                Slider(id=1),
+                Slider(),  # без явного id, чтобы не ломать sequence
             ]
         )
         await session.commit()

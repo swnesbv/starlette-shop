@@ -3,11 +3,11 @@ import os
 import random
 import re
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 import jwt
 
 from sqlalchemy import update as sqlalchemy_update, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from starlette.templating import Jinja2Templates
@@ -23,14 +23,18 @@ from mail.verify import verify_mail
 from db_config.settings import settings
 from db_config.storage_config import async_session
 from options_select.opt_slc import left_right_first
+from options_select.file_img import delete_image_url
 from auth_privileged.opt_slc import get_privileged_user
 
 from .token import mail_verify, encode_email_verification
-from .opt_slc import visited, on_off_visited
+from .opt_slc import visited
 
 key = settings.SECRET_KEY
 algorithm = settings.JWT_ALGORITHM
 templates = Jinja2Templates(directory="templates")
+
+# простая валидация email (без новых зависимостей)
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 _ALLOWED_TAGS = {"svg", "g", "title", "rect"}
 _ALLOWED_ATTRS = {
@@ -47,6 +51,20 @@ _ALLOWED_ATTRS = {
     "display",
 }
 _COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{3,8}$|^[a-zA-Z]+$")
+
+
+def _validate_email(email: str) -> str:
+    email = (email or "").strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(HTTP_400_BAD_REQUEST, "Некорректный email")
+    return email
+
+
+def _validate_name(name: str) -> str:
+    name = (name or "").strip()
+    if not name or len(name) > 30:
+        raise HTTPException(HTTP_400_BAD_REQUEST, "Имя: 1–30 символов")
+    return name
 
 
 def _sanitize_svg(raw: str) -> str:
@@ -101,13 +119,11 @@ async def user_register(request):
     async with async_session() as session:
         if request.method == "POST":
             form = await request.form()
-            name = (form.get("name") or "").strip()
-            email = (form.get("email") or "").strip()
+            name = _validate_name(form.get("name"))
+            email = _validate_email(form.get("email"))
             password = form.get("password") or ""
-            if not name or not email or not password:
-                raise HTTPException(
-                    HTTP_400_BAD_REQUEST, "name, email, password required"
-                )
+            if len(password) < 8:
+                raise HTTPException(HTTP_400_BAD_REQUEST, "Пароль: минимум 8 символов")
             if await left_right_first(session, User, User.name, name):
                 raise HTTPException(HTTP_400_BAD_REQUEST, "name already registered..!")
             if await left_right_first(session, User, User.email, email):
@@ -119,7 +135,13 @@ async def user_register(request):
                 created_at=datetime.now(timezone.utc),
             )
             session.add(new)
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()
+                raise HTTPException(
+                    HTTP_400_BAD_REQUEST, "name/email already registered..!"
+                )
             token = await encode_email_verification(email)
             await verify_mail(
                 f"Follow the link, confirm your email - {settings.BASE_URL}/account/email-verify?token={token}",
@@ -136,7 +158,7 @@ async def user_login(request):
         return templates.TemplateResponse(request, "auth/login.html", {})
     async with async_session() as session:
         form = await request.form()
-        email = (form.get("email") or "").strip()
+        email = (form.get("email") or "").strip().lower()
         password = form.get("password") or ""
         user = await left_right_first(session, User, User.email, email)
         if not user:
@@ -168,6 +190,7 @@ async def user_login(request):
             path="/",
             httponly=True,
             samesite="lax",
+            secure=settings.cookie_secure,
             max_age=settings.JWT_EXPIRY_MINUTES * 60,
         )
         return response
@@ -195,7 +218,9 @@ async def user_update(request):
         if request.method == "GET":
             return templates.TemplateResponse(request, template, {"i": i})
         form = await request.form()
-        name = (form.get("name") or i.name).strip()
+        name = _validate_name(form.get("name") or i.name)
+        if name != i.name and await left_right_first(session, User, User.name, name):
+            raise HTTPException(HTTP_400_BAD_REQUEST, "name already registered..!")
         file = form.get("file")
         del_obj = form.get("del_bool")
         has_file = getattr(file, "filename", "") not in ("", None)
@@ -203,9 +228,7 @@ async def user_update(request):
         if not has_file:
             values["file"] = i.file
             if del_obj and i.file:
-                p = Path(f".{i.file}")
-                if p.exists():
-                    p.unlink()
+                delete_image_url(i.file)  # S5: безопасное удаление
                 values["file"] = None
         else:
             values["file"] = await img.user_img_creat(file, i.email, basewidth)
@@ -250,7 +273,7 @@ async def resend_email(request):
     async with async_session() as session:
         if request.method == "POST":
             form = await request.form()
-            email = (form.get("email") or "").strip()
+            email = (form.get("email") or "").strip().lower()
             user = await left_right_first(session, User, User.email, email)
             if not user:
                 raise HTTPException(401, "Пользователь с таким email не существует!")

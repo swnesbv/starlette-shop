@@ -1,10 +1,31 @@
 from datetime import datetime, timezone
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, quote
 from urllib.request import urlopen
 from urllib.error import HTTPError, URLError
 from xml.sax.saxutils import escape
 
 from bs4 import BeautifulSoup
+
+# не ходим по destructive/служебным маршрутам
+_EXCLUDE = (
+    "/error",
+    "/account/logout",
+    "/account/delete",
+    "/account/update",
+    "/privileged/logout",
+    "/privileged/delete",
+    "/privileged/update",
+    "/item/delete",
+    "/item/update",
+    "/item/create",
+    "/item/products/delete",
+    "/item/products/update",
+    "/item/products/create",
+    "/item/purchases/delete",
+    "/comment/delete",
+    "/comment/",
+    "/sitemap/",
+)
 
 
 def generate_sitemap(url):
@@ -21,12 +42,15 @@ def generate_sitemap(url):
         visited.add(current)
         if not current.startswith(root):
             continue
+        path = urlparse(current).path
+        if any(path.startswith(p) for p in _EXCLUDE):
+            continue
         try:
-            with urlopen(current.replace(" ", "%20"), timeout=10) as resp:
+            with urlopen(quote(current, safe=":/?&=%"), timeout=10) as resp:
                 if resp.status != 200:
                     continue
                 soup = BeautifulSoup(resp, "html.parser")
-        except (HTTPError, URLError, TimeoutError) as e:
+        except (HTTPError, URLError, TimeoutError, ValueError) as e:
             print(f" err sitemap.. {current}: {e}")
             continue
         for link in soup.find_all("a", href=True):

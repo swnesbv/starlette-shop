@@ -7,6 +7,7 @@ from sqlalchemy import select
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.authentication import AuthenticationMiddleware
+from starlette.responses import RedirectResponse, PlainTextResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
@@ -65,12 +66,19 @@ async def homepage(request):
 @visited()
 async def details(request):
     id = request.path_params["id"]
+    # защита от UnauthenticatedUser.user_id
+    if not request.user.is_authenticated:
+        return RedirectResponse("/account/login", status_code=302)
     async with async_session() as session:
         user = (
             await session.scalars(
                 select(User).where(User.id == id, User.id == request.user.user_id)
             )
         ).first()
+        if not user:
+            return PlainTextResponse(
+                "You are banned - this is not your account..!", status_code=403
+            )
         privileged_user = await get_privileged_user(request, session)
     return templates.TemplateResponse(
         request,
